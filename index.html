@@ -150,6 +150,7 @@ function initVoice(SR){
     listening=false; clearInterval(timer); clearTimeout(fb); $('mic').classList.remove('on'); $('note').textContent='';
     autoAdd();
   };
+  rec.onstart = () => { if(listening) $('note').textContent='聞いています…（終わったらマイクをもう一度押す）'; };
   rec.onresult = e => {
     let s=''; for(const r of e.results) s+=r[0].transcript;
     $('txt').value = base + s; lastAct = Date.now(); spoke = true;
@@ -167,10 +168,21 @@ function initVoice(SR){
   };
   $('mic').onclick = () => {
     if(listening){ stopReq=true; rec.stop(); fb=setTimeout(finalize,1500); return; }
+    // Google のログイン窓が開くと iPhone ではマイクが止まるため、ログインとマイクは別のタップにする
+    if(apiReady() && !(token && Date.now()<tokenExp)){
+      $('note').textContent='Google に接続しています…';
+      ensureToken().then(()=>{ $('note').textContent='接続できました。もう一度🎤を押して話してください。'; })
+                   .catch(e=>{ $('note').textContent='Google に接続できませんでした（'+e.message+'）。もう一度🎤を押してください。'; });
+      return;
+    }
     showEdit(); $('txt').value=''; $('done').style.display='none'; base=''; listening=true; stopReq=false; spoke=false; lastAct=Date.now();
-    $('mic').classList.add('on'); $('note').textContent='聞いています…（終わったらマイクをもう一度押す）';
-    if(apiReady()) ensureToken().catch(()=>{});
-    try{ rec.start(); }catch(_){}
+    $('mic').classList.add('on'); $('note').textContent='マイクを起動中…';
+    try{ rec.start(); }
+    catch(err){
+      if(err && err.name==='InvalidStateError'){ try{ rec.abort(); }catch(_){} setTimeout(()=>{ try{ rec.start(); }catch(e2){ listening=false; $('mic').classList.remove('on'); $('note').textContent='マイクを開始できません。ページを再読み込みしてください。'; } }, 300); }
+      else { listening=false; $('mic').classList.remove('on'); $('note').textContent='マイクを開始できません: '+(err&&err.message||err); return; }
+    }
+    clearInterval(timer);
     timer=setInterval(()=>{ if(listening && Date.now()-lastAct>=limit()){ rec.stop(); } }, 500);
   };
 }
