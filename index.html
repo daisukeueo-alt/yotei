@@ -34,14 +34,16 @@
 </div>
 <div class="lbl"><span>話す</span><span>スクショ</span></div>
 <input id="file" type="file" accept="image/*" hidden>
+<div id="edit">
 <textarea id="txt" placeholder="例：来週の火曜 15時に歯医者"></textarea>
 <div id="prev">
   <input id="ttl" type="text" aria-label="件名">
   <div id="when"></div>
   <div id="warn"></div>
 </div>
-<div id="done"></div>
 <button id="add" class="off">カレンダーに追加</button>
+</div>
+<div id="done"></div>
 <a id="month" href="https://calendar.google.com/calendar/u/0/r/month" target="_blank" rel="noopener">📅 カレンダーを開く（月の予定）</a>
 <small id="note"></small>
 <script src="parser.js"></script>
@@ -107,6 +109,8 @@ async function insertEvent(r){
   if(!res.ok) throw new Error('登録に失敗（'+res.status+'）');
   return res.json();
 }
+function showEdit(){ $('edit').style.display=''; }
+function hideEdit(){ $('edit').style.display='none'; }
 function showDone(r, ev){
   const box=$('done'); box.style.display='block'; box.textContent='✅ 登録しました：'+r.title+'　'+describe(r);
   const a=document.createElement('a'); a.textContent='開く'; a.href=ev.htmlLink; a.target='_blank'; a.rel='noopener'; box.appendChild(a);
@@ -118,18 +122,18 @@ async function addNow(auto){
   if(!cur) return;
   const r=cur;
   if(!apiReady() || !token || Date.now()>=tokenExp){
-    if(auto){ $('note').textContent = apiReady() ? 'Google にログインできていないので、下のボタンで追加してください。' : '直接登録は未設定です。下のボタンで追加してください。'; return; }
+    if(auto){ showEdit(); $('note').textContent = apiReady() ? 'Google にログインできていないので、下のボタンで追加してください。' : '直接登録は未設定です。下のボタンで追加してください。'; return; }
     if(apiReady()){ try{ await ensureToken(); }catch(e){ $('note').textContent=e.message; return; } }
     else { window.open(googleUrl(r),'_blank'); return; }
   }
   if(added) return;
-  try{ added=true; const ev=await insertEvent(r); showDone(r,ev); $('note').textContent=''; }
-  catch(e){ added=false; $('note').textContent=e.message; }
+  try{ added=true; const ev=await insertEvent(r); showDone(r,ev); $('note').textContent=''; $('txt').value=''; titleEdited=false; refresh(); added=true; hideEdit(); }
+  catch(e){ added=false; showEdit(); $('note').textContent=e.message; }
 }
 $('add').onclick = () => addNow(false);
 function autoAdd(){
   if(!cur){ return; }
-  if(!cur.dateKnown && !cur.timeKnown){ $('note').textContent='日時が聞き取れなかったので、登録していません。直して「カレンダーに追加」を押してください。'; return; }
+  if(!cur.dateKnown && !cur.timeKnown){ showEdit(); $('note').textContent='日時が聞き取れなかったので、登録していません。直して「カレンダーに追加」を押してください。'; return; }
   addNow(true);
 }
 
@@ -163,7 +167,7 @@ function initVoice(SR){
   };
   $('mic').onclick = () => {
     if(listening){ stopReq=true; rec.stop(); fb=setTimeout(finalize,1500); return; }
-    $('txt').value=''; $('done').style.display='none'; base=''; listening=true; stopReq=false; spoke=false; lastAct=Date.now();
+    showEdit(); $('txt').value=''; $('done').style.display='none'; base=''; listening=true; stopReq=false; spoke=false; lastAct=Date.now();
     $('mic').classList.add('on'); $('note').textContent='聞いています…（終わったらマイクをもう一度押す）';
     if(apiReady()) ensureToken().catch(()=>{});
     try{ rec.start(); }catch(_){}
@@ -188,11 +192,12 @@ async function runOcr(file){
     await loadTess();
     const res = await Tesseract.recognize(file,'jpn',{logger:m=>{ if(m.status==='recognizing text') $('note').textContent='読み取り中… '+Math.round(m.progress*100)+'%'; }});
     $('txt').value = res.data.text; mode='ocr'; titleEdited=false; $('done').style.display='none'; refresh();
-    $('note').textContent='画像から読み取りました。件名・日時を確認して「カレンダーに追加」を押してください。';
-  }catch(e){ $('note').textContent='読み取りに失敗: '+e.message; }
+    if(cur && (cur.dateKnown || cur.timeKnown)){ $('note').textContent='読み取り中…登録しています'; await addNow(true); if($('done').style.display==='block') $('note').textContent=''; }
+    else { showEdit(); $('note').textContent='日時が読み取れませんでした。文字・日時を直して「カレンダーに追加」を押してください。'; }
+  }catch(e){ showEdit(); $('note').textContent='読み取りに失敗: '+e.message; }
   $('shot').classList.remove('busy');
 }
-$('shot').onclick = () => $('file').click();
+$('shot').onclick = () => { if(apiReady()) ensureToken().catch(()=>{}); $('file').click(); };
 $('file').onchange = e => { const f=e.target.files[0]; if(f) runOcr(f); e.target.value=''; };
 initGoogle();
 refresh();
