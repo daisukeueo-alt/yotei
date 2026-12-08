@@ -18,8 +18,11 @@
   #prev{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin:12px 0;font-size:17px;line-height:1.6}
   #when{font-size:19px;margin-top:8px}
   #warn{color:#b35a00;font-size:14px}
-  a#go{display:block;text-align:center;background:#1a73e8;color:#fff;text-decoration:none;padding:14px;border-radius:8px;font-size:18px}
-  a#go.off{background:#aaa;pointer-events:none}
+  #add{display:block;width:100%;background:#1a73e8;color:#fff;border:0;padding:14px;border-radius:8px;font-size:18px}
+  #add.off{background:#aaa}
+  #done{margin:12px 0;padding:12px;border-radius:8px;background:#e6f4ea;color:#14532d;font-size:17px;display:none}
+  #done a,#done button{margin-left:10px;font-size:15px}
+  #month{display:block;text-align:center;margin-top:12px;background:#fff;color:#1a73e8;border:1px solid #1a73e8;text-decoration:none;padding:14px;border-radius:8px;font-size:18px}
   small{color:#666;display:block;margin-top:14px}
 </style>
 </head>
@@ -37,16 +40,21 @@
   <div id="when"></div>
   <div id="warn"></div>
 </div>
-<a id="go" class="off" target="_blank" rel="noopener">Googleカレンダーに追加</a>
+<div id="done"></div>
+<button id="add" class="off">カレンダーに追加</button>
+<a id="month" href="https://calendar.google.com/calendar/u/0/r/month" target="_blank" rel="noopener">📅 カレンダーを開く（月の予定）</a>
 <small id="note"></small>
 <script src="parser.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let mode = 'voice', titleEdited = false;
+// Google カレンダーに直接登録するための「クライアントID」。空のあいだは、従来の「保存画面を開く」方式で動く。
+const CLIENT_ID = '';
+let mode = 'voice', titleEdited = false, cur = null, added = false;
 
 function refresh(){
   const t = $('txt').value.trim();
-  if(!t){ $('when').textContent='話すか、スクショを選ぶか、入力してください'; $('warn').textContent=''; $('ttl').value=''; $('go').className='off'; return; }
+  added = false;
+  if(!t){ cur=null; $('when').textContent='話すか、スクショを選ぶか、入力してください'; $('warn').textContent=''; $('ttl').value=''; $('add').className='off'; return; }
   const r = mode==='ocr' ? parseFromOcr(t) : parseSpeech(t);
   if(!titleEdited) $('ttl').value = r.title;
   r.title = $('ttl').value.trim() || '予定';
@@ -55,44 +63,116 @@ function refresh(){
   if(!r.timeKnown) w.push('時刻なし＝終日の予定です');
   $('when').textContent = describe(r);
   $('warn').textContent = w.join('／');
-  $('go').href = googleUrl(r); $('go').className='';
+  cur = r; $('add').className='';
 }
 $('txt').addEventListener('input', () => { mode = mode==='ocr' ? 'ocr' : 'voice'; titleEdited=false; refresh(); });
 $('ttl').addEventListener('input', () => { titleEdited = true; refresh(); });
 
-// 音声入力
-const SILENCE_MS = 8000; // 無音がこの時間続くまで聞き続ける（マイクをもう一度押せばすぐ終了）
+// ---- Google カレンダー直接登録 ----
+let tokenClient=null, token=null, tokenExp=0, pendingTok=null;
+function apiReady(){ return !!CLIENT_ID; }
+function initGoogle(){
+  if(!apiReady()) return;
+  const s=document.createElement('script'); s.src='https://accounts.google.com/gsi/client';
+  s.onload=()=>{
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID, scope: 'https://www.googleapis.com/auth/calendar.events',
+      callback: resp => {
+        if(resp && resp.access_token){ token=resp.access_token; tokenExp=Date.now()+(resp.expires_in-60)*1000; if(pendingTok){pendingTok.ok();} }
+        else if(pendingTok){ pendingTok.ng(new Error((resp&&resp.error)||'ログインできませんでした')); }
+        pendingTok=null;
+      },
+      error_callback: e => { if(pendingTok){ pendingTok.ng(new Error(e.type||'ログインできませんでした')); pendingTok=null; } }
+    });
+  };
+  document.head.appendChild(s);
+}
+function ensureToken(){            // マイクを押した時（ユーザー操作中）に呼んでおくと、ログイン画面が途中で邪魔しない
+  return new Promise((ok,ng)=>{
+    if(token && Date.now()<tokenExp) return ok();
+    if(!tokenClient) return ng(new Error('Google の部品を読み込み中です'));
+    pendingTok={ok,ng}; tokenClient.requestAccessToken({prompt:''});
+  });
+}
+function p2(n){ return String(n).padStart(2,'0'); }
+function ymd(d){ return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()); }
+function ymdhms(d){ return ymd(d)+'T'+p2(d.getHours())+':'+p2(d.getMinutes())+':00'; }
+async function insertEvent(r){
+  const body = r.allDay
+    ? { summary:r.title, start:{date:ymd(r.startDt)}, end:{date:ymd(r.endDt)} }
+    : { summary:r.title, start:{dateTime:ymdhms(r.startDt),timeZone:'Asia/Tokyo'}, end:{dateTime:ymdhms(r.endDt),timeZone:'Asia/Tokyo'} };
+  const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events',{
+    method:'POST', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if(res.status===401){ token=null; throw new Error('ログインの期限切れ。もう一度お試しください'); }
+  if(!res.ok) throw new Error('登録に失敗（'+res.status+'）');
+  return res.json();
+}
+function showDone(r, ev){
+  const box=$('done'); box.style.display='block'; box.textContent='✅ 登録しました：'+r.title+'　'+describe(r);
+  const a=document.createElement('a'); a.textContent='開く'; a.href=ev.htmlLink; a.target='_blank'; a.rel='noopener'; box.appendChild(a);
+  const b=document.createElement('button'); b.textContent='取り消し';
+  b.onclick=async()=>{ b.disabled=true; try{ const d=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events/'+ev.id,{method:'DELETE',headers:{'Authorization':'Bearer '+token}}); box.textContent=(d.ok||d.status===410)?'取り消しました':'取り消せませんでした（'+d.status+'）'; added=false; }catch(e){ box.textContent='取り消せませんでした'; } };
+  box.appendChild(b);
+}
+async function addNow(auto){
+  if(!cur) return;
+  const r=cur;
+  if(!apiReady() || !token || Date.now()>=tokenExp){
+    if(auto){ $('note').textContent = apiReady() ? 'Google にログインできていないので、下のボタンで追加してください。' : '直接登録は未設定です。下のボタンで追加してください。'; return; }
+    if(apiReady()){ try{ await ensureToken(); }catch(e){ $('note').textContent=e.message; return; } }
+    else { window.open(googleUrl(r),'_blank'); return; }
+  }
+  if(added) return;
+  try{ added=true; const ev=await insertEvent(r); showDone(r,ev); $('note').textContent=''; }
+  catch(e){ added=false; $('note').textContent=e.message; }
+}
+$('add').onclick = () => addNow(false);
+function autoAdd(){
+  if(!cur){ return; }
+  if(!cur.dateKnown && !cur.timeKnown){ $('note').textContent='日時が聞き取れなかったので、登録していません。直して「カレンダーに追加」を押してください。'; return; }
+  addNow(true);
+}
+
+// ---- 音声入力 ----
+const SILENCE_BEFORE = 8000;  // まだ何も話していない間は8秒待つ
+const SILENCE_AFTER  = 4000;  // 話したあと、4秒黙ったら終了して登録（マイクをもう一度押せば即終了）
 function initVoice(SR){
   if(!SR){ $('mic').style.display='none'; $('note').textContent='この端末では音声入力が使えません。文字入力かスクショを使ってください。'; return; }
   const rec = new SR(); rec.lang='ja-JP'; rec.interimResults=true; rec.continuous=true;
-  let listening=false, base='', lastAct=0, timer=null;
-  const finish = () => { listening=false; clearInterval(timer); $('mic').classList.remove('on'); $('note').textContent=''; };
+  let listening=false, stopReq=false, base='', lastAct=0, spoke=false, timer=null, fb=null;
+  const limit = () => spoke ? SILENCE_AFTER : SILENCE_BEFORE;
+  const finalize = () => {
+    if(!listening) return;
+    listening=false; clearInterval(timer); clearTimeout(fb); $('mic').classList.remove('on'); $('note').textContent='';
+    autoAdd();
+  };
   rec.onresult = e => {
     let s=''; for(const r of e.results) s+=r[0].transcript;
-    $('txt').value = base + s; lastAct = Date.now();
+    $('txt').value = base + s; lastAct = Date.now(); spoke = true;
     mode='voice'; titleEdited=false; refresh();
   };
   rec.onend = () => {
     if(!listening) return;
-    if(Date.now()-lastAct >= SILENCE_MS){ finish(); return; }
-    base = $('txt').value;                       // 区切れても続きを足していく
+    if(stopReq || Date.now()-lastAct >= limit()){ finalize(); return; }
+    base = $('txt').value;
     setTimeout(()=>{ if(listening){ try{ rec.start(); }catch(_){} } }, 150);
   };
   rec.onerror = e => {
-    if(e.error==='no-speech' || e.error==='aborted') return;   // 間が空いただけ：onend で続行
-    finish(); $('note').textContent='音声入力エラー: '+e.error+'（マイクの許可を確認）';
+    if(e.error==='no-speech' || e.error==='aborted') return;
+    listening=false; clearInterval(timer); $('mic').classList.remove('on'); $('note').textContent='音声入力エラー: '+e.error+'（マイクの許可を確認）';
   };
   $('mic').onclick = () => {
-    if(listening){ listening=false; rec.stop(); finish(); return; }
-    $('txt').value=''; base=''; listening=true; lastAct=Date.now();
+    if(listening){ stopReq=true; rec.stop(); fb=setTimeout(finalize,1500); return; }
+    $('txt').value=''; $('done').style.display='none'; base=''; listening=true; stopReq=false; spoke=false; lastAct=Date.now();
     $('mic').classList.add('on'); $('note').textContent='聞いています…（終わったらマイクをもう一度押す）';
+    if(apiReady()) ensureToken().catch(()=>{});
     try{ rec.start(); }catch(_){}
-    timer=setInterval(()=>{ if(listening && Date.now()-lastAct>=SILENCE_MS){ rec.stop(); } }, 500);
+    timer=setInterval(()=>{ if(listening && Date.now()-lastAct>=limit()){ rec.stop(); } }, 500);
   };
 }
 initVoice(window.SpeechRecognition || window.webkitSpeechRecognition);
 
-// スクショ読み取り（Tesseract.js・端末内で処理・無料）
+// ---- スクショ読み取り（Tesseract.js・端末内で処理・無料）----
 function loadTess(){
   return new Promise((ok,ng)=>{
     if(window.Tesseract) return ok();
@@ -107,13 +187,14 @@ async function runOcr(file){
   try{
     await loadTess();
     const res = await Tesseract.recognize(file,'jpn',{logger:m=>{ if(m.status==='recognizing text') $('note').textContent='読み取り中… '+Math.round(m.progress*100)+'%'; }});
-    $('txt').value = res.data.text; mode='ocr'; titleEdited=false; refresh();
-    $('note').textContent='画像から読み取りました。上の文字・件名・日時が違えば直してください。';
+    $('txt').value = res.data.text; mode='ocr'; titleEdited=false; $('done').style.display='none'; refresh();
+    $('note').textContent='画像から読み取りました。件名・日時を確認して「カレンダーに追加」を押してください。';
   }catch(e){ $('note').textContent='読み取りに失敗: '+e.message; }
   $('shot').classList.remove('busy');
 }
 $('shot').onclick = () => $('file').click();
 $('file').onchange = e => { const f=e.target.files[0]; if(f) runOcr(f); e.target.value=''; };
+initGoogle();
 refresh();
 </script>
 </body>
