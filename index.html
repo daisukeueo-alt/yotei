@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>しゃべって予定</title>
+<style>
+  body{font-family:-apple-system,"Hiragino Sans",sans-serif;margin:0;padding:24px 16px;background:#f6f6f3;color:#222;max-width:520px;margin-inline:auto}
+  h1{font-size:20px;margin:0 0 16px}
+  .row{display:flex;gap:12px;justify-content:center;margin:12px 0}
+  .big{width:110px;height:110px;border-radius:50%;border:0;color:#fff;font-size:40px}
+  #mic{background:#c0392b} #mic.on{background:#888}
+  #shot{background:#2e7d32} #shot.busy{background:#888}
+  .lbl{display:flex;gap:12px;justify-content:center;font-size:13px;color:#555;margin-top:-6px}
+  .lbl span{width:110px;text-align:center}
+  textarea,input[type=text]{width:100%;box-sizing:border-box;font-size:18px;padding:10px;border:1px solid #bbb;border-radius:8px}
+  textarea{min-height:84px}
+  #prev{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin:12px 0;font-size:17px;line-height:1.6}
+  #when{font-size:19px;margin-top:8px}
+  #warn{color:#b35a00;font-size:14px}
+  a#go{display:block;text-align:center;background:#1a73e8;color:#fff;text-decoration:none;padding:14px;border-radius:8px;font-size:18px}
+  a#go.off{background:#aaa;pointer-events:none}
+  small{color:#666;display:block;margin-top:14px}
+</style>
+</head>
+<body>
+<h1>しゃべって予定</h1>
+<div class="row">
+  <button id="mic" class="big" aria-label="話す">🎤</button>
+  <button id="shot" class="big" aria-label="スクショから">🖼️</button>
+</div>
+<div class="lbl"><span>話す</span><span>スクショ</span></div>
+<input id="file" type="file" accept="image/*" hidden>
+<textarea id="txt" placeholder="例：来週の火曜 15時に歯医者"></textarea>
+<div id="prev">
+  <input id="ttl" type="text" aria-label="件名">
+  <div id="when"></div>
+  <div id="warn"></div>
+</div>
+<a id="go" class="off" target="_blank" rel="noopener">Googleカレンダーに追加</a>
+<small id="note"></small>
+<script src="parser.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let mode = 'voice', titleEdited = false;
+
+function refresh(){
+  const t = $('txt').value.trim();
+  if(!t){ $('when').textContent='話すか、スクショを選ぶか、入力してください'; $('warn').textContent=''; $('ttl').value=''; $('go').className='off'; return; }
+  const r = mode==='ocr' ? parseFromOcr(t) : parseSpeech(t);
+  if(!titleEdited) $('ttl').value = r.title;
+  r.title = $('ttl').value.trim() || '予定';
+  const w = [];
+  if(!r.dateKnown) w.push('日付が見つからないので今日にしています');
+  if(!r.timeKnown) w.push('時刻なし＝終日の予定です');
+  $('when').textContent = describe(r);
+  $('warn').textContent = w.join('／');
+  $('go').href = googleUrl(r); $('go').className='';
+}
+$('txt').addEventListener('input', () => { mode = mode==='ocr' ? 'ocr' : 'voice'; titleEdited=false; refresh(); });
+$('ttl').addEventListener('input', () => { titleEdited = true; refresh(); });
+
+// 音声入力
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if(!SR){ $('mic').style.display='none'; $('note').textContent='この端末では音声入力が使えません。文字入力かスクショを使ってください。'; }
+else{
+  const rec = new SR(); rec.lang='ja-JP'; rec.interimResults=true; rec.continuous=false;
+  rec.onresult = e => { let s=''; for(const r of e.results) s+=r[0].transcript; $('txt').value=s; mode='voice'; titleEdited=false; refresh(); };
+  rec.onend = () => $('mic').classList.remove('on');
+  rec.onerror = e => { $('mic').classList.remove('on'); $('note').textContent='音声入力エラー: '+e.error+'（マイクの許可を確認）'; };
+  $('mic').onclick = () => { if($('mic').classList.contains('on')){rec.stop();return;} $('txt').value=''; $('mic').classList.add('on'); try{rec.start();}catch(_){} };
+}
+
+// スクショ読み取り（Tesseract.js・端末内で処理・無料）
+function loadTess(){
+  return new Promise((ok,ng)=>{
+    if(window.Tesseract) return ok();
+    const s=document.createElement('script');
+    s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload=ok; s.onerror=()=>ng(new Error('OCRの部品を読み込めませんでした（通信を確認）'));
+    document.head.appendChild(s);
+  });
+}
+async function runOcr(file){
+  $('shot').classList.add('busy'); $('note').textContent='読み取り準備中…（初回は言語データの読み込みで少し時間がかかります）';
+  try{
+    await loadTess();
+    const res = await Tesseract.recognize(file,'jpn',{logger:m=>{ if(m.status==='recognizing text') $('note').textContent='読み取り中… '+Math.round(m.progress*100)+'%'; }});
+    $('txt').value = res.data.text; mode='ocr'; titleEdited=false; refresh();
+    $('note').textContent='画像から読み取りました。上の文字・件名・日時が違えば直してください。';
+  }catch(e){ $('note').textContent='読み取りに失敗: '+e.message; }
+  $('shot').classList.remove('busy');
+}
+$('shot').onclick = () => $('file').click();
+$('file').onchange = e => { const f=e.target.files[0]; if(f) runOcr(f); e.target.value=''; };
+refresh();
+</script>
+</body>
+</html>
