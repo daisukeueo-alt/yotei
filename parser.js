@@ -102,7 +102,7 @@ function parseSpeech(raw, now) {
   title = title
     .replace(/(予定)?を?(入れて|いれて|追加して|登録して|お願いします|お願い|ください|入れといて)/g, ' ')
     .replace(/予定/g, ' ')
-    .replace(/[〜~\-ー]/g, ' ')
+    .replace(/[〜~]/g, ' ')
     .replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 4; i++) {
     title = title.replace(/^(から|まで|に|で|の|は|を|、|,|。|\s)+/, '').replace(/(から|まで|に|で|の|は|を|、|,|。|\s)+$/, '').trim();
