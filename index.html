@@ -61,15 +61,36 @@ $('txt').addEventListener('input', () => { mode = mode==='ocr' ? 'ocr' : 'voice'
 $('ttl').addEventListener('input', () => { titleEdited = true; refresh(); });
 
 // 音声入力
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-if(!SR){ $('mic').style.display='none'; $('note').textContent='この端末では音声入力が使えません。文字入力かスクショを使ってください。'; }
-else{
-  const rec = new SR(); rec.lang='ja-JP'; rec.interimResults=true; rec.continuous=false;
-  rec.onresult = e => { let s=''; for(const r of e.results) s+=r[0].transcript; $('txt').value=s; mode='voice'; titleEdited=false; refresh(); };
-  rec.onend = () => $('mic').classList.remove('on');
-  rec.onerror = e => { $('mic').classList.remove('on'); $('note').textContent='音声入力エラー: '+e.error+'（マイクの許可を確認）'; };
-  $('mic').onclick = () => { if($('mic').classList.contains('on')){rec.stop();return;} $('txt').value=''; $('mic').classList.add('on'); try{rec.start();}catch(_){} };
+const SILENCE_MS = 8000; // 無音がこの時間続くまで聞き続ける（マイクをもう一度押せばすぐ終了）
+function initVoice(SR){
+  if(!SR){ $('mic').style.display='none'; $('note').textContent='この端末では音声入力が使えません。文字入力かスクショを使ってください。'; return; }
+  const rec = new SR(); rec.lang='ja-JP'; rec.interimResults=true; rec.continuous=true;
+  let listening=false, base='', lastAct=0, timer=null;
+  const finish = () => { listening=false; clearInterval(timer); $('mic').classList.remove('on'); $('note').textContent=''; };
+  rec.onresult = e => {
+    let s=''; for(const r of e.results) s+=r[0].transcript;
+    $('txt').value = base + s; lastAct = Date.now();
+    mode='voice'; titleEdited=false; refresh();
+  };
+  rec.onend = () => {
+    if(!listening) return;
+    if(Date.now()-lastAct >= SILENCE_MS){ finish(); return; }
+    base = $('txt').value;                       // 区切れても続きを足していく
+    setTimeout(()=>{ if(listening){ try{ rec.start(); }catch(_){} } }, 150);
+  };
+  rec.onerror = e => {
+    if(e.error==='no-speech' || e.error==='aborted') return;   // 間が空いただけ：onend で続行
+    finish(); $('note').textContent='音声入力エラー: '+e.error+'（マイクの許可を確認）';
+  };
+  $('mic').onclick = () => {
+    if(listening){ listening=false; rec.stop(); finish(); return; }
+    $('txt').value=''; base=''; listening=true; lastAct=Date.now();
+    $('mic').classList.add('on'); $('note').textContent='聞いています…（終わったらマイクをもう一度押す）';
+    try{ rec.start(); }catch(_){}
+    timer=setInterval(()=>{ if(listening && Date.now()-lastAct>=SILENCE_MS){ rec.stop(); } }, 500);
+  };
 }
+initVoice(window.SpeechRecognition || window.webkitSpeechRecognition);
 
 // スクショ読み取り（Tesseract.js・端末内で処理・無料）
 function loadTess(){
